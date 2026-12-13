@@ -2,6 +2,7 @@
 // Obsługa interfejsu użytkownika: panel boczny, pełny ekran i wskaźnik opóźnienia danych
 
 import { fmtPlTime } from './stations.js';
+import { isSnowParam } from './qc.js';
 
 export function updateDelayBadge(latestTimeMs, paramName) {
     const badge = document.getElementById('map-delay-badge');
@@ -85,6 +86,7 @@ export function initUIControls(map) {
 
     syncValueStyleButtons(getValueStyle());
     syncIsoStepVisibility();
+    syncSnowFilterVisibility();
 }
 
 const VALUE_STYLE_KEY = 'bmapa_value_style_v2';
@@ -120,6 +122,7 @@ export function selectMapParam(param) {
     });
     const iso = document.getElementById('iso-step');
     if (iso && typeof window.updateIsoStepLabel === 'function') window.updateIsoStepLabel(iso.value);
+    syncSnowFilterVisibility();
     window.renderIMGW?.();
 }
 
@@ -137,6 +140,11 @@ export function setStationProvider(provider) {
 export function syncIsoStepVisibility() {
     const show = Boolean(document.getElementById('chk-iso')?.checked);
     document.getElementById('iso-step-wrap')?.classList.toggle('sb-hidden', !show);
+}
+
+export function syncSnowFilterVisibility() {
+    const param = document.getElementById('imgw-zmienna')?.value || '';
+    document.getElementById('snow-filter-wrap')?.classList.toggle('sb-hidden', !isSnowParam(param));
 }
 
 // Rozjasnia kolor cyfry o 38% w strone bieli, aby wyraznie odcinal sie od identycznego tla IDW

@@ -181,6 +181,13 @@
                     <span>Auto</span><span>10</span><span>50</span><span>200</span><span>1000</span>
                 </div>
             </div>
+
+            <div id="snow-filter-wrap" class="sb-iso-wrap sb-hidden">
+                <label class="sb-inline-chk" title="Wyklucza stacje z odczytem 0 cm z mapy oraz interpolacji IDW (gdy stacja jest wyłączona i IMGW raportuje 0)">
+                    <input type="checkbox" id="chk-hide-zero-snow" onchange="window.renderIMGW && window.renderIMGW()">
+                    <span>Ukryj stacje 0 cm</span>
+                </label>
+            </div>
         </section>
 
         <!-- SEKCJA: Warstwy -->

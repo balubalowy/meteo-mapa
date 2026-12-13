@@ -4,6 +4,7 @@
 import { COLORSCALES, DEFAULT_ZMIENNE, generateIDWImage, generateIsobarsOverlay, getColorRGBA } from './interpolation.js';
 import { getIMGWLiveData } from './stations.js';
 import { updateDelayBadge, formatStationValueHtml } from './ui.js';
+import { isSnowParam, shouldExcludeZeroSnow } from './qc.js';
 
 const ISO_STEPS = ['auto', 1, 2, 5, 10, 20, 30, 40, 50, 100, 200, 500, 1000];
 const TREND_RANGES = {
@@ -75,6 +76,7 @@ function buildMarkerHtml(idx, data, cfg, ptColor, rgba) {
 function renderMarkers(data, cfg) {
     for (let i = 0; i < data.pt_lats.length; i++) {
         if (data.pt_foreign?.[i] && !cfg.showForeign) continue;
+        if (shouldExcludeZeroSnow(cfg.zmienna, data.pt_vals[i], cfg.hideZeroSnow)) continue;
 
         const val = data.pt_vals[i];
         const rgba = getColorRGBA(val, cfg.scale, cfg.cmin, cfg.cmax);
@@ -89,17 +91,14 @@ function renderMarkers(data, cfg) {
     }
 }
 
-function filterIdwPoints(data, showForeign) {
-    if (showForeign || !data.pt_foreign) {
-        return { lats: data.pt_lats, lons: data.pt_lons, vals: data.pt_vals };
-    }
+function filterIdwPoints(data, showForeign, zmienna, hideZeroSnow) {
+    const filterSnow = Boolean(hideZeroSnow) && isSnowParam(zmienna);
+    if (!filterSnow && (showForeign || !data.pt_foreign)) return { lats: data.pt_lats, lons: data.pt_lons, vals: data.pt_vals };
     const lats = [], lons = [], vals = [];
     for (let i = 0; i < data.pt_lats.length; i++) {
-        if (!data.pt_foreign[i]) {
-            lats.push(data.pt_lats[i]);
-            lons.push(data.pt_lons[i]);
-            vals.push(data.pt_vals[i]);
-        }
+        if (!showForeign && data.pt_foreign?.[i]) continue;
+        if (shouldExcludeZeroSnow(zmienna, data.pt_vals[i], filterSnow)) continue;
+        lats.push(data.pt_lats[i]); lons.push(data.pt_lons[i]); vals.push(data.pt_vals[i]);
     }
     return { lats, lons, vals };
 }
@@ -171,19 +170,21 @@ export async function renderIMGW(map) {
     const showTxt = document.getElementById('chk-txt')?.checked ?? true;
     const showPt = document.getElementById('chk-pt')?.checked ?? true;
     const showForeign = document.getElementById('chk-foreign')?.checked ?? false;
+    const hideZeroSnow = document.getElementById('chk-hide-zero-snow')?.checked ?? false;
 
     if (showTxt || showPt) {
-        renderMarkers(data, { zmienna, okres, scale: zInfo.cscale, cmin: zInfo.cmin, cmax: zInfo.cmax, showTxt, showPt, showForeign });
+        renderMarkers(data, { zmienna, okres, scale: zInfo.cscale, cmin: zInfo.cmin, cmax: zInfo.cmax, showTxt, showPt, showForeign, hideZeroSnow });
     }
 
-    if (showInter && data.pt_lats.length > 5) {
+    const pts = showInter ? filterIdwPoints(data, showForeign, zmienna, hideZeroSnow) : null;
+    const minInterPts = (hideZeroSnow && isSnowParam(zmienna)) ? 2 : 6;
+    if (showInter && pts.lats.length >= minInterPts) {
         const isoSlider = document.getElementById('iso-step');
         const rawStep = isoSlider ? (ISO_STEPS[parseInt(isoSlider.value, 10)] ?? 'auto') : 'auto';
         const stepVal = rawStep !== 'auto' ? parseFloat(rawStep) : (zInfo.step || 2.0);
         const showIso = document.getElementById('chk-iso')?.checked ?? false;
         const opacityBg = (window.MAP_LAYERS?.inter?.opacity ?? 88) / 100.0;
 
-        const pts = filterIdwPoints(data, showForeign);
         const hasForeign = showForeign && data.pt_foreign?.some(Boolean);
         const { geoBounds, layerBounds } = getIdwBounds(hasForeign);
 

@@ -107,6 +107,14 @@ export function filterSpatialOutliers(paramData, param) {
     return rejected;
 }
 
+export function isSnowParam(param) {
+    return param === 'snieg' || param === 'snieg_swiezy';
+}
+
+export function shouldExcludeZeroSnow(param, val, hideZeroSnow) {
+    return Boolean(hideZeroSnow) && isSnowParam(param) && Number.isFinite(val) && val <= 0;
+}
+
 if (typeof window !== 'undefined') {
     window.BMapaQC = { isValueInPhysicalRange, isGroundTempConsistent, filterSpatialOutliers };
 }
