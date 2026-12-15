@@ -37,8 +37,39 @@
         out.set(raw, 0); out.set(suffix, raw.length); return out;
     }
 
-    // Pobiera bufor PDF z cache: 'no-store' i w razie ucietego pliku IMGW naprawia brakujacy trailer
-    async function extractTextFromPdf(pdfUrl) {
+    // Granice srodkow kolumn (cx w punktach PDF) tabeli IMGW: G (pokrywa), H (swiezy), I (gatunek), J (zapas wody), K (obciazenie)
+    const COL_X_MIN = 386;
+    const COL_BOUNDS = { gMax: 417, hMax: 445, iMax: 467, jMax: 487, kMax: 509 };
+
+    function groupPageItemsIntoRows(items) {
+        const sorted = items
+            .filter(i => i.str && i.str.trim())
+            .map(i => ({ s: i.str.trim(), x: i.transform[4], cx: i.transform[4] + (i.width || 0) * 0.5, y: i.transform[5] }))
+            .sort((a, b) => (b.y - a.y) || (a.x - b.x));
+        const rows = [];
+        for (const it of sorted) {
+            if (!rows.length || Math.abs(rows[rows.length - 1][0].y - it.y) > 2.5) rows.push([it]);
+            else rows[rows.length - 1].push(it);
+        }
+        return rows;
+    }
+
+    function parseRowByColumns(row) {
+        const st = { grubosc: 0, swiezy: null, gatunek: null, zapas: null, obciazenie: 0 };
+        for (const it of row) {
+            if (it.x < COL_X_MIN || !/^\d+(?:\.\d+)?$/.test(it.s)) continue;
+            const val = parseFloat(it.s);
+            if (it.cx < COL_BOUNDS.gMax) st.grubosc = val;
+            else if (it.cx < COL_BOUNDS.hMax) st.swiezy = val;
+            else if (it.cx < COL_BOUNDS.iMax) st.gatunek = parseInt(it.s, 10);
+            else if (it.cx < COL_BOUNDS.jMax) st.zapas = val;
+            else if (it.cx < COL_BOUNDS.kMax) st.obciazenie = val;
+        }
+        return st;
+    }
+
+    // Pobiera bufor PDF z cache: 'no-store' i parsuje wiersze stacji po dokladnych wspolrzednych kolumn
+    async function extractRowsFromPdf(pdfUrl) {
         await ensurePdfJs();
         const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), PDF_TIMEOUT_MS);
         try {
@@ -49,70 +80,42 @@
             let doc;
             try { doc = await window.pdfjsLib.getDocument(opts(raw.slice())).promise; }
             catch (_) { doc = await window.pdfjsLib.getDocument(opts(repairTruncatedPdf(raw))).promise; }
-            let fullText = '';
-            for (let p = 1; p <= doc.numPages; p++) fullText += (await (await doc.getPage(p)).getTextContent()).items.map(i => i.str).join(' ') + '\n';
-            return fullText;
+
+            const byLp = new Map();
+            let reportDate = '';
+            for (let p = 1; p <= doc.numPages; p++) {
+                const tc = await (await doc.getPage(p)).getTextContent();
+                if (!reportDate) {
+                    const m = tc.items.map(i => i.str).join(' ').match(/(\d{2}\.\d{2}\.\d{4})/);
+                    if (m) reportDate = m[1];
+                }
+                for (const row of groupPageItemsIntoRows(tc.items)) {
+                    row.sort((a, b) => a.x - b.x);
+                    const mLp = row[0].x < 55 && row[0].s.match(/^(\d+)\./);
+                    if (mLp) byLp.set(parseInt(mLp[1], 10), parseRowByColumns(row));
+                }
+            }
+            return { reportDate, byLp };
         } finally { clearTimeout(timer); }
     }
 
-    function assignSnowValue(state, val, hasDot) {
-        if (state.gatunek === null && state.swiezy === null) state.swiezy = val;
-        else if (hasDot && state.obciazenie === 0) state.obciazenie = val;
-        else if (!hasDot && state.zapas === null) state.zapas = val;
-    }
-
-    function updateSnowState(state, token) {
-        if (/^[1-9]$/.test(token) && state.gatunek === null) { state.gatunek = parseInt(token, 10); return; }
-        if (/^[1-9]\d{2,}$/.test(token) && state.gatunek === null && state.zapas === null) {
-            state.gatunek = parseInt(token[0], 10); state.zapas = parseFloat(token.substring(1)) || 0; return;
-        }
-        assignSnowValue(state, parseFloat(token) || 0, token.includes('.'));
-    }
-
-    function parseMiddleTokens(tokens) {
-        const state = { grubosc: parseFloat(tokens[0]) || 0, swiezy: null, gatunek: null, zapas: null, obciazenie: 0 };
-        for (let i = 1; i < tokens.length; i++) updateSnowState(state, tokens[i]);
-        return state;
-    }
-
-    function extractStationChunk(lp, fullText) {
-        const idx = fullText.indexOf(lp + '. ');
-        if (idx === -1) return '';
-        const nextIdx = fullText.indexOf((lp + 1) + '. ', idx);
-        const raw = nextIdx !== -1 ? fullText.substring(idx, nextIdx) : fullText.substring(idx, idx + 400);
-        return raw.replace(/(?:INSTYTUT\s+METEOROLOGII|sprawach\s+procesowych|Uwagi:|Objaśnienia:).*$/i, '').trim();
-    }
-
-    function parseStationChunk(cleanChunk) {
-        const numsMatch = cleanChunk.match(/(?:[a-zA-Z\u0080-\uFFFF]|\))\s+([\d\.\s]+)$/i);
-        if (!numsMatch) return { grubosc: 0, swiezy: null, gatunek: null, zapas: null, obciazenie: 0 };
-        const cleanNums = numsMatch[1].replace(/(\b\d)\s+(\d{3}\b)/g, '$1$2').trim();
-        const tokens = cleanNums.split(/\s+/).slice(1, -1);
-        return tokens.length > 0 ? parseMiddleTokens(tokens) : { grubosc: 0, swiezy: null, gatunek: null, zapas: null, obciazenie: 0 };
-    }
-
-    function parseSingleSnowStation(meta, fullText, reportDate) {
-        const chunk = extractStationChunk(meta.lp, fullText);
-        if (!chunk) return null;
-        const parsed = parseStationChunk(chunk);
-        const norma = meta.norma || 1.0;
-        const procNormy = norma > 0 ? Math.round((parsed.obciazenie / norma) * 100) : 0;
-        const gatunekOpis = parsed.gatunek ? (GATUNKI_SNIEGU[parsed.gatunek] || 'określony') : 'brak';
-        return { ...meta, ...parsed, gatunek_kod: parsed.gatunek, gatunek_opis: gatunekOpis, procent_normy: procNormy, data: reportDate };
-    }
-
-    function parseSnowRecords(fullText, stationsMeta) {
-        const mDate = fullText.match(/(\d{2}\.\d{2}\.\d{4})/);
-        const reportDate = mDate ? mDate[1] : '';
-        return stationsMeta.map(meta => parseSingleSnowStation(meta, fullText, reportDate)).filter(Boolean);
+    function buildSnowRecords({ reportDate, byLp }, stationsMeta) {
+        return stationsMeta.map(meta => {
+            const parsed = byLp.get(meta.lp);
+            if (!parsed) return null;
+            const norma = meta.norma || 1.0;
+            const procNormy = norma > 0 ? Math.round((parsed.obciazenie / norma) * 100) : 0;
+            const gatunekOpis = parsed.gatunek ? (GATUNKI_SNIEGU[parsed.gatunek] || 'określony') : 'brak';
+            return { ...meta, ...parsed, gatunek_kod: parsed.gatunek, gatunek_opis: gatunekOpis, procent_normy: procNormy, data: reportDate };
+        }).filter(Boolean);
     }
 
     async function fetchPdfSnowRecords(stationsMeta) {
         const base = 'https://res4.imgw.pl/products/hydro/monitor-lite-products/Pokrywa_sniezna.pdf';
         for (let attempt = 0; attempt < 2; attempt++) {
             try {
-                const pdfText = await extractTextFromPdf(`${base}?cb=${Date.now()}_${attempt}`);
-                if (pdfText && pdfText.length > 500 && stationsMeta.length > 0) return parseSnowRecords(pdfText, stationsMeta);
+                const parsed = await extractRowsFromPdf(`${base}?cb=${Date.now()}_${attempt}`);
+                if (parsed.byLp.size > 0 && stationsMeta.length > 0) return buildSnowRecords(parsed, stationsMeta);
             } catch (_) {}
         }
         return [];
